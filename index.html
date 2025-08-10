@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>シンプル・テトリス風</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0f1226; --panel:#171a33; --text:#e6e8ff; --accent:#7aa2ff; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      display: grid; place-items: center;
+      background: radial-gradient(1200px 600px at 50% -20%, #18204a 0%, var(--bg) 60%);
+      color: var(--text); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    }
+    .wrap {
+      display: grid; gap: 16px;
+      grid-template-columns: 1fr auto;
+      align-items: start; padding: 16px;
+    }
+    .panel {
+      background: linear-gradient(180deg, var(--panel), #11142b);
+      border: 1px solid rgba(255,255,255,.06);
+      border-radius: 12px; padding: 12px 14px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
+    }
+    h1 { font-size: 16px; margin: 0 0 6px; letter-spacing: .04em; font-weight: 700; color: var(--accent); }
+    .stats { display: grid; gap: 6px; font-size: 14px; }
+    .kbd {
+      display:inline-block; padding:2px 6px; border-radius:6px;
+      background:#0d1025; border:1px solid rgba(255,255,255,.08); font-size:12px;
+    }
+    .controls { font-size: 12px; opacity:.85; line-height:1.6; margin-top:6px }
+    canvas { display:block; background:#070a1a; border-radius: 10px; }
+    .side { display: grid; gap: 12px; }
+    .btnrow { display:flex; gap:8px; flex-wrap:wrap; }
+    button {
+      background:#0d1025; color:var(--text); border:1px solid rgba(255,255,255,.15);
+      border-radius:8px; padding:8px 10px; cursor:pointer; font-weight:600;
+    }
+    button:hover { border-color: var(--accent); }
+    @media (max-width: 720px) {
+      .wrap { grid-template-columns: 1fr; }
+      .side { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <audio id="bgm" src="desert-mirage-arabic-style-edm-336205.mp3" loop preload="auto"></audio>
+
+  <div class="wrap">
+    <div class="panel">
+      <canvas id="board" width="300" height="600" aria-label="playfield"></canvas>
+    </div>
+
+    <div class="side">
+      <div class="panel">
+        <h1>次のピース</h1>
+        <canvas id="next" width="120" height="120"></canvas>
+      </div>
+
+      <div class="panel">
+        <h1>ステータス</h1>
+        <div class="stats">
+          <div>スコア：<span id="score">0</span></div>
+          <div>レベル：<span id="level">1</span></div>
+          <div>消去ライン：<span id="lines">0</span></div>
+        </div>
+        <div class="controls">
+          <div><span class="kbd">← →</span> 移動　<span class="kbd">↑</span> 回転　<span class="kbd">Z</span> 逆回転</div>
+          <div><span class="kbd">↓</span> ソフトドロップ　<span class="kbd">Space</span> ハードドロップ</div>
+          <div><span class="kbd">P</span> 一時停止　<span class="kbd">R</span> リスタート</div>
+        </div>
+        <div class="btnrow" style="margin-top:8px">
+          <button id="btn-left">←</button>
+          <button id="btn-rot">↻</button>
+          <button id="btn-right">→</button>
+          <button id="btn-down">↓</button>
+          <button id="btn-hard">⤓</button>
+          <button id="btn-pause">⏯</button>
+          <button id="btn-restart">⟲</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ====== 基本設定 ======
+    const COLS = 10, ROWS = 20, BLOCK = 30; // 300x600
+    const SCORE_TABLE = [0, 100, 300, 500, 800]; // 1~4ライン
+    const LEVEL_STEP_LINES = 10; // 10ラインごとにLvアップ
+    const DROP_MS_BY_LEVEL = lvl => Math.max(80, 1000 - (lvl-1) * 100); // 落下速度
+
+    const COLORS = {
+      I:"#32c7ff", J:"#4d6aff", L:"#ff9f1a", O:"#ffd300",
+      S:"#2bd97f", T:"#b057ff", Z:"#ff5b5b", G:"#1c2147" // G=Grid
+    };
+
+    const SHAPES = {
+      I:[[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+      J:[[1,0,0],[1,1,1],[0,0,0]],
+      L:[[0,0,1],[1,1,1],[0,0,0]],
+      O:[[1,1],[1,1]],
+      S:[[0,1,1],[1,1,0],[0,0,0]],
+      T:[[0,1,0],[1,1,1],[0,0,0]],
+      Z:[[1,1,0],[0,1,1],[0,0,0]],
+    };
+
+    // 7種バッグ方式
+    function* bagGenerator(){
+      const types = Object.keys(SHAPES);
+      let bag = [];
+      while(true){
+        if (bag.length === 0) {
+          bag = types.slice().sort(()=>Math.random()-0.5);
+        }
+        yield bag.pop();
+      }
+    }
+
+    // ====== キャンバス準備（高DPI対応） ======
+    function setupHiDPICanvas(canvas, w, h){
+      const dpr = window.devicePixelRatio || 1;
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      return ctx;
+    }
+
+    const boardCanvas = document.getElementById('board');
+    const nextCanvas = document.getElementById('next');
+    const ctx = setupHiDPICanvas(boardCanvas, COLS*BLOCK, ROWS*BLOCK);
+    const nctx = setupHiDPICanvas(nextCanvas, 120, 120);
+
+    // ====== 盤面 ======
+    function emptyBoard(){
+      return Array.from({length: ROWS}, () => Array(COLS).fill(0));
+    }
+    let board = emptyBoard();
+
+    // ====== ピース ======
+    function createPiece(type){
+      const shape = SHAPES[type].map(r => r.slice());
+      return {
+        type, shape,
+        x: Math.floor((COLS - shape[0].length)/2),
+        y: -getTopPadding(shape), // 最上段付近から出現
+      };
+    }
+    function getTopPadding(shape){
+      for(let r=0;r<shape.length;r++){
+        if (shape[r].some(v=>v)) return r;
+      }
+      return 0;
+    }
+    function rotate(matrix, dir=1){ // dir: 1=時計回り, -1=反時計
+      const N = matrix.length;
+      const res = Array.from({length:N}, ()=>Array(N).fill(0));
+      for(let y=0;y<N;y++){
+        for(let x=0;x<N;x++){
+          if (dir===1) res[x][N-1-y] = matrix[y][x];
+          else res[N-1-x][y] = matrix[y][x];
+        }
+      }
+      return res;
+    }
+
+    function collides(bd, piece, offX=0, offY=0){
+      const {shape, x, y} = piece;
+      for(let r=0;r<shape.length;r++){
+        for(let c=0;c<shape[r].length;c++){
+          if (!shape[r][c]) continue;
+          const nx = x + c + offX, ny = y + r + offY;
+          if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+          if (ny >= 0 && bd[ny][nx]) return true;
+        }
+      }
+      return false;
+    }
+
+    function merge(bd, piece){
+      const {shape, x, y, type} = piece;
+      for(let r=0;r<shape.length;r++){
+        for(let c=0;c<shape[r].length;c++){
+          if (!shape[r][c]) continue;
+          const ny = y + r, nx = x + c;
+          if (ny >= 0) bd[ny][nx] = type;
+        }
+      }
+    }
+
+    function clearLines(bd){
+      let cleared = 0;
+      outer: for(let y=ROWS-1; y>=0; y--){
+        if (bd[y].every(v=>v!==0)){
+          bd.splice(y,1);
+          bd.unshift(Array(COLS).fill(0));
+          cleared++;
+          y++; // 同じ行を再チェック
+        }
+      }
+      return cleared;
+    }
+
+    // ====== 描画 ======
+    function drawCell(gctx, x, y, color){
+      const px = x*BLOCK, py = y*BLOCK, r=6;
+      gctx.fillStyle = color;
+      roundRect(gctx, px+1, py+1, BLOCK-2, BLOCK-2, r);
+      gctx.fill();
+      // ほんのり光沢
+      gctx.fillStyle = "rgba(255,255,255,.08)";
+      roundRect(gctx, px+3, py+3, BLOCK-8, Math.max(4, BLOCK*0.22), r);
+      gctx.fill();
+    }
+    function roundRect(gctx, x, y, w, h, r){
+      gctx.beginPath();
+      gctx.moveTo(x+r, y);
+      gctx.arcTo(x+w, y, x+w, y+h, r);
+      gctx.arcTo(x+w, y+h, x, y+h, r);
+      gctx.arcTo(x, y+h, x, y, r);
+      gctx.arcTo(x, y, x+w, y, r);
+      gctx.closePath();
+    }
+
+    function drawBoard(){
+      ctx.clearRect(0,0,boardCanvas.width, boardCanvas.height);
+      // 背景の軽いグリッド
+      ctx.strokeStyle = "rgba(255,255,255,.04)";
+      ctx.lineWidth = 1;
+      for(let x=1;x<COLS;x++){
+        ctx.beginPath(); ctx.moveTo(x*BLOCK+0.5, 0); ctx.lineTo(x*BLOCK+0.5, ROWS*BLOCK); ctx.stroke();
+      }
+      for(let y=1;y<ROWS;y++){
+        ctx.beginPath(); ctx.moveTo(0, y*BLOCK+0.5); ctx.lineTo(COLS*BLOCK, y*BLOCK+0.5); ctx.stroke();
+      }
+      // 固定ブロック
+      for(let y=0;y<ROWS;y++){
+        for(let x=0;x<COLS;x++){
+          const t = board[y][x];
+          if (t) drawCell(ctx, x, y, COLORS[t]);
+        }
+      }
+      // ゴースト
+      if (current) {
+        const gy = ghostY();
+        drawPiece(current, 0, gy-current.y, true);
+        // 現在ピース
+        drawPiece(current, 0, 0, false);
+      }
+    }
+
+    function drawPiece(piece, offX=0, offY=0, ghost=false){
+      const {shape, x, y, type} = piece;
+      for(let r=0;r<shape.length;r++){
+        for(let c=0;c<shape[r].length;c++){
+          if (!shape[r][c]) continue;
+          const nx = x + c + offX, ny = y + r + offY;
+          if (ny < 0) continue;
+          if (ghost){
+            ctx.globalAlpha = .25;
+            drawCell(ctx, nx, ny, COLORS[type]);
+            ctx.globalAlpha = 1;
+          } else {
+            drawCell(ctx, nx, ny, COLORS[type]);
+          }
+        }
+      }
+    }
+
+    function drawNext(){
+      nctx.clearRect(0,0,nextCanvas.width, nextCanvas.height);
+      const shape = SHAPES[nextType];
+      const size = shape.length;
+      const offsetX = Math.floor((4 - size)/2);
+      const offsetY = Math.floor((4 - size)/2);
+      const tmpPiece = { type: nextType, shape, x: offsetX, y: offsetY };
+      const prevBlock = BLOCK;
+      const tmpBLOCK = 24;
+      // 一時的に小さく描く
+      const saved = BLOCK;
+      window.BLOCK = tmpBLOCK;
+      function drawCellSmall(x, y, color){
+        const px = x*tmpBLOCK, py = y*tmpBLOCK, r=5;
+        nctx.fillStyle = color;
+        roundRect(nctx, px+1, py+1, tmpBLOCK-2, tmpBLOCK-2, r);
+        nctx.fill();
+        nctx.fillStyle = "rgba(255,255,255,.08)";
+        roundRect(nctx, px+3, py+3, tmpBLOCK-8, Math.max(4, tmpBLOCK*0.22), r);
+        nctx.fill();
+      }
+      for(let r=0;r<shape.length;r++){
+        for(let c=0;c<shape[r].length;c++){
+          if (shape[r][c]) drawCellSmall(c+1, r+1, COLORS[nextType]);
+        }
+      }
+      window.BLOCK = saved;
+    }
+
+    // ====== ゲーム状態 ======
+    const bag = bagGenerator();
+    let current = null;
+    let nextType = bag.next().value;
+    let lastTime = 0;
+    let dropCounter = 0;
+    let level = 1;
+    let lines = 0;
+    let score = 0;
+    let running = true;
+    let gameOver = false;
+
+    const $score = document.getElementById('score');
+    const $level = document.getElementById('level');
+    const $lines = document.getElementById('lines');
+
+    function spawn(){
+      current = createPiece(nextType);
+      nextType = bag.next().value;
+      if (collides(board, current, 0, 0)){
+        running = false; gameOver = true;
+        showGameOver();
+      }
+      drawNext();
+    }
+
+    function showGameOver(){
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,.6)";
+      ctx.fillRect(0,0,COLS*BLOCK, ROWS*BLOCK);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 24px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("GAME OVER", COLS*BLOCK/2, ROWS*BLOCK/2 - 6);
+      ctx.font = "14px system-ui, sans-serif";
+      ctx.fillText("Rキーでリスタート", COLS*BLOCK/2, ROWS*BLOCK/2 + 18);
+      ctx.restore();
+    }
+
+    function ghostY(){
+      let gy = current.y;
+      while(!collides(board, current, 0, gy-current.y+1)) gy++;
+      return gy;
+    }
+
+    function softDrop(){
+      if (!current) return;
+      if (!collides(board, current, 0, 1)) { current.y++; score += 1; updateHUD(); }
+      else lock();
+    }
+
+    function hardDrop(){
+      if (!current) return;
+      let steps = 0;
+      while(!collides(board, current, 0, 1)){ current.y++; steps++; }
+      score += steps * 2;
+      lock();
+    }
+
+    function tryMove(dx){
+      if (!current) return;
+      if (!collides(board, current, dx, 0)) current.x += dx;
+    }
+
+    function tryRotate(dir){
+      if (!current) return;
+      const rotated = rotate(padToSquare(current.shape), dir);
+      const old = current.shape;
+      current.shape = rotated;
+      // かんたん壁キック（左右に数マス試す）
+      const kicks = [0, -1, 1, -2, 2];
+      for (const k of kicks){
+        if (!collides(board, current, k, 0)){ current.x += k; return; }
+      }
+      current.shape = old; // 失敗
+    }
+
+    function padToSquare(mat){
+      const n = Math.max(mat.length, mat[0].length);
+      const res = Array.from({length:n}, ()=>Array(n).fill(0));
+      for(let y=0;y<mat.length;y++) for(let x=0;x<mat[0].length;x++) res[y][x]=mat[y][x];
+      return res;
+    }
+
+    function lock(){
+      merge(board, current);
+      const cl = clearLines(board);
+      if (cl){
+        lines += cl;
+        score += SCORE_TABLE[cl] * (level);
+        if (Math.floor(lines/LEVEL_STEP_LINES) + 1 > level){
+          level++;
+        }
+        updateHUD();
+      }
+      spawn();
+    }
+
+    function updateHUD(){
+      $score.textContent = score;
+      $level.textContent = level;
+      $lines.textContent = lines;
+    }
+
+    // ====== ループ ======
+    function update(time=0){
+      if (!running){ drawBoard(); return; }
+      const delta = time - lastTime;
+      lastTime = time;
+      dropCounter += delta;
+      const speed = DROP_MS_BY_LEVEL(level);
+      if (dropCounter > speed){
+        softDrop();
+        dropCounter = 0;
+      }
+      drawBoard();
+      requestAnimationFrame(update);
+    }
+
+    function reset(){
+      board = emptyBoard();
+      current = null;
+      nextType = bag.next().value;
+      lastTime = 0; dropCounter = 0;
+      level = 1; lines = 0; score = 0;
+      running = true; gameOver = false;
+      updateHUD();
+      spawn();
+      requestAnimationFrame(update);
+    }
+
+    // ====== 入力 ======
+    const keymap = {
+      "ArrowLeft": ()=>tryMove(-1),
+      "ArrowRight": ()=>tryMove(1),
+      "ArrowDown": ()=>softDrop(),
+      "ArrowUp": ()=>tryRotate(1),
+      "z": ()=>tryRotate(-1),
+      "Z": ()=>tryRotate(-1),
+      " ": ()=>hardDrop(),
+      "p": ()=>togglePause(),
+      "P": ()=>togglePause(),
+      "r": ()=>reset(),
+      "R": ()=>reset(),
+    };
+    document.addEventListener('keydown', (e)=>{
+      if (gameOver) { if (e.key==='r'||e.key==='R') reset(); return; }
+      const fn = keymap[e.key];
+      if (fn){ e.preventDefault(); fn(); }
+    });
+
+    // 画面ボタン（モバイル向けのおまけ）
+    document.getElementById('btn-left').onclick = ()=>tryMove(-1);
+    document.getElementById('btn-right').onclick = ()=>tryMove(1);
+    document.getElementById('btn-rot').onclick = ()=>tryRotate(1);
+    document.getElementById('btn-down').onclick = ()=>softDrop();
+    document.getElementById('btn-hard').onclick = ()=>hardDrop();
+    document.getElementById('btn-pause').onclick = ()=>togglePause();
+    document.getElementById('btn-restart').onclick = ()=>reset();
+
+    function togglePause(){
+      if (gameOver) return;
+      running = !running;
+      if (running){ lastTime = performance.now(); requestAnimationFrame(update); }
+      else {
+        ctx.save();
+        ctx.fillStyle = "rgba(0,0,0,.5)";
+        ctx.fillRect(0,0,COLS*BLOCK, ROWS*BLOCK);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 22px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("PAUSE", COLS*BLOCK/2, ROWS*BLOCK/2);
+        ctx.restore();
+      }
+    }
+
+    // スタート！
+    reset();
+
+    // ====== BGM（初回操作で開始） ======
+    const bgm = document.getElementById('bgm');
+    bgm.volume = 0.3;
+
+    function startBGM() {
+      bgm.play().catch(() => {
+        // まれに失敗することがあるので無視
+      });
+      document.removeEventListener('keydown', startBGM);
+      document.removeEventListener('click', startBGM);
+      document.removeEventListener('touchstart', startBGM);
+    }
+
+    document.addEventListener('keydown', startBGM, { once: true });
+    document.addEventListener('click', startBGM, { once: true });
+    document.addEventListener('touchstart', startBGM, { once: true });
+
+
+  </script>
+</body>
+</html>
